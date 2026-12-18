@@ -284,6 +284,119 @@ class ElevenLabsRequestTests(TempHome):
             backends.ElevenLabsBackend(config.ElevenLabsSettings(), "k").synthesize("x")
 
 
+class HiggsBackendTests(TempHome):
+    LONG = "Good evening, sir. The build has finished and every check passed. I have put the report on screen."
+
+    def test_request_shape(self) -> None:
+        captured: dict[str, object] = {}
+
+        class FakeResponse(io.BytesIO):
+            def __enter__(self) -> "FakeResponse":
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                return None
+
+        def fake_urlopen(request: object, timeout: float) -> FakeResponse:
+            captured["request"] = request
+            captured["timeout"] = timeout
+            return FakeResponse(b"RIFFfake-wav")
+
+        settings = config.HiggsSettings(base_url="https://tts.example/v1/", timeout_seconds=7.0)
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            audio = backends.HiggsBackend(settings, "test-key").synthesize("Good evening.")
+
+        req = captured["request"]
+        assert isinstance(req, backends.urllib.request.Request)
+        self.assertEqual(audio, b"RIFFfake-wav")
+        self.assertEqual(captured["timeout"], 7.0)
+        self.assertEqual(req.full_url, "https://tts.example/v1/audio/speech")
+        self.assertEqual(req.get_header("Authorization"), "Bearer test-key")
+        assert isinstance(req.data, bytes)
+        self.assertEqual(
+            json.loads(req.data),
+            {"model": "higgs-tts-3.1", "input": "Good evening.", "voice": "adam", "response_format": "wav"},
+        )
+
+    def test_http_error_falls_back_to_local_voice(self) -> None:
+        err = urllib.error.HTTPError("u", 401, "no", {}, None)  # type: ignore[arg-type]
+        higgs = backends.HiggsBackend(config.HiggsSettings(), "k")
+        spare = backends.NoneBackend(spoken=[])
+        with mock.patch("urllib.request.urlopen", side_effect=err):
+            backends.FallbackBackend(higgs, spare).speak("Systems nominal.")
+        self.assertEqual(spare.spoken, ["Systems nominal."])
+
+    def test_opening_piece_is_short_and_the_rest_is_grouped(self) -> None:
+        self.assertEqual(backends.speech_pieces("Done."), ["Done."])
+        self.assertEqual(
+            backends.speech_pieces(self.LONG),
+            [
+                "Good evening, sir. The build has finished and every check passed.",
+                "I have put the report on screen.",
+            ],
+        )
+        long_tail = backends.speech_pieces("A sentence that is over forty characters long. " + "More words here. " * 30)
+        self.assertTrue(all(len(piece) <= 300 for piece in long_tail))
+
+    def test_pieces_play_in_order(self) -> None:
+        played: list[bytes] = []
+        def fake_play(argv: list[str], wait: bool) -> int:
+            played.append(Path(argv[-1]).read_bytes()); return 0
+        higgs = backends.HiggsBackend(config.HiggsSettings(), "k")
+        with mock.patch.object(higgs, "synthesize", side_effect=lambda text: text.encode()), \
+                mock.patch.object(backends, "_play", side_effect=fake_play):
+            higgs.speak(self.LONG)
+        self.assertEqual(b" ".join(played).decode(), self.LONG)
+        self.assertEqual(len(played), 2)
+
+    def test_stop_ends_speech_after_the_current_piece(self) -> None:
+        played: list[str] = []
+        def fake_play(argv: list[str], wait: bool) -> int:
+            played.append(argv[-1]); return -15   # killed by Stop
+        higgs = backends.HiggsBackend(config.HiggsSettings(), "k")
+        with mock.patch.object(higgs, "synthesize", return_value=b"RIFF"), \
+                mock.patch.object(backends, "_play", side_effect=fake_play):
+            higgs.speak(self.LONG)
+        self.assertEqual(len(played), 1)
+
+    def test_failure_mid_reply_hands_the_rest_to_the_local_voice(self) -> None:
+        def synthesize(text: str) -> bytes:
+            if text.startswith("I have put"):
+                raise backends.SpeechError("Higgs TTS HTTP 503")
+            return b"RIFF"
+        played: list[str] = []
+        def fake_play(argv: list[str], wait: bool) -> int:
+            played.append(argv[-1]); return 0
+        higgs = backends.HiggsBackend(config.HiggsSettings(), "k")
+        spare = backends.NoneBackend(spoken=[])
+        with mock.patch.object(higgs, "synthesize", side_effect=synthesize), \
+                mock.patch.object(backends, "_play", side_effect=fake_play):
+            backends.FallbackBackend(higgs, spare).speak(self.LONG)
+        self.assertEqual(len(played), 1)
+        self.assertEqual(spare.spoken, ["I have put the report on screen."])
+
+    def test_chosen_only_when_the_config_names_it(self) -> None:
+        with mock.patch.object(backends, "neural_available", return_value=False), \
+                mock.patch.object(backends, "boson_api_key", return_value="k"):
+            named = backends.choose(config.parse({"voice": {"backend": "higgs"}}), allow_cloud=False)
+            auto = backends.choose(config.parse({}), allow_cloud=True)
+        assert isinstance(named, backends.FallbackBackend)
+        self.assertIsInstance(named.primary, backends.HiggsBackend)
+        self.assertIsInstance(auto, backends.SayBackend)
+
+    def test_missing_key_uses_the_local_voice(self) -> None:
+        with mock.patch.object(backends, "neural_available", return_value=False), \
+                mock.patch.object(backends, "boson_api_key", return_value=None):
+            chosen = backends.choose(config.parse({"voice": {"backend": "higgs"}}), allow_cloud=False)
+        self.assertIsInstance(chosen, backends.SayBackend)
+
+    def test_higgs_config_parses(self) -> None:
+        cfg = config.parse({"voice": {"backend": "higgs"}, "higgs": {"voice": "jonah", "timeout_seconds": 5}})
+        self.assertEqual((cfg.backend, cfg.higgs.voice, cfg.higgs.timeout_seconds), ("higgs", "jonah", 5.0))
+        with self.assertRaises(config.ConfigError):
+            config.parse({"higgs": {"speed": 1.0}})
+
+
 def _payload(**overrides: object) -> str:
     data: dict[str, object] = {
         "session_id": "s-1",

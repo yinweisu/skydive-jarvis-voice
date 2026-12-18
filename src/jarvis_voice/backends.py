@@ -1,4 +1,5 @@
-"""Speech backends: ElevenLabs (cloud), local neural (Kokoro), macOS `say`, and none (dry run).
+"""Speech backends: ElevenLabs and Higgs TTS (cloud), local neural (Kokoro), macOS `say`,
+and none (dry run).
 
 Playback is started as a background process whose pid is recorded, so a newer
 utterance can stop an older one instead of talking over it.
@@ -9,10 +10,13 @@ from __future__ import annotations
 import json
 import logging
 import os
+import queue
+import re
 import shutil
 import signal
 import socket
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -21,18 +25,24 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from .config import PROJECT_ROOT, Config, ElevenLabsSettings, NeuralSettings, SaySettings, state_dir
+from .config import (
+    PROJECT_ROOT, Config, ElevenLabsSettings, HiggsSettings, NeuralSettings, SaySettings, state_dir,
+)
 
 log = logging.getLogger(__name__)
 
 ELEVENLABS_URL = "https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
 KEYCHAIN_SERVICE = "skydive-jarvis-voice"
 KEYCHAIN_ACCOUNT = "elevenlabs"
+BOSON_KEYCHAIN_ACCOUNT = "boson"
 PLAYER_COMMANDS = frozenset({"afplay", "say"})
 
 
 class SpeechError(RuntimeError):
-    pass
+    """A backend could not speak. `remaining` is set when part of the text was already
+    spoken, so a fallback continues from there instead of starting over."""
+
+    remaining: str | None = None
 
 
 class Backend(Protocol):
@@ -44,9 +54,9 @@ class Backend(Protocol):
 # --- credentials (read-only) ------------------------------------------------
 
 
-def elevenlabs_api_key() -> str | None:
+def _api_key(env_var: str, keychain_account: str) -> str | None:
     """API key from the environment, else the macOS Keychain. Never stored by us."""
-    key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+    key = os.environ.get(env_var, "").strip()
     if key:
         return key
     try:
@@ -57,7 +67,7 @@ def elevenlabs_api_key() -> str | None:
                 "-s",
                 KEYCHAIN_SERVICE,
                 "-a",
-                KEYCHAIN_ACCOUNT,
+                keychain_account,
                 "-w",
             ],
             capture_output=True,
@@ -69,6 +79,14 @@ def elevenlabs_api_key() -> str | None:
         return None
     key = result.stdout.strip()
     return key if result.returncode == 0 and key else None
+
+
+def elevenlabs_api_key() -> str | None:
+    return _api_key("ELEVENLABS_API_KEY", KEYCHAIN_ACCOUNT)
+
+
+def boson_api_key() -> str | None:
+    return _api_key("BOSON_API_KEY", BOSON_KEYCHAIN_ACCOUNT)
 
 
 # --- playback bookkeeping ---------------------------------------------------
@@ -188,6 +206,102 @@ class ElevenLabsBackend:
         clip = state_dir() / "last.mp3"
         clip.write_bytes(audio)
         _play(["afplay", str(clip)], self.wait)
+
+
+def speech_pieces(text: str, first_min: int = 40, rest_max: int = 300) -> list[str]:
+    """Split a reply for sentence-by-sentence synthesis: a short opening piece so speech
+    starts quickly, then larger pieces so the voice keeps its rhythm."""
+    parts = [p.strip() for p in re.split(r"(?<=[.!?;:])\s+", text) if p.strip()]
+    out: list[str] = []
+    for part in parts:
+        if not out:
+            out.append(part)
+        elif len(out) == 1 and len(out[0]) < first_min:
+            out[0] = f"{out[0]} {part}"
+        elif len(out) > 1 and len(out[-1]) + 1 + len(part) <= rest_max:
+            out[-1] = f"{out[-1]} {part}"
+        else:
+            out.append(part)
+    return out
+
+
+@dataclass
+class HiggsBackend:
+    """Boson AI Higgs TTS: the text is sent to the Boson API and the returned WAV is played."""
+
+    settings: HiggsSettings
+    api_key: str
+    wait: bool = True
+    name: str = "higgs"
+
+    def synthesize(self, text: str) -> bytes:
+        body = {
+            "model": self.settings.model,
+            "input": text,
+            "voice": self.settings.voice,
+            "response_format": "wav",
+        }
+        request = urllib.request.Request(
+            self.settings.base_url.rstrip("/") + "/audio/speech",
+            data=json.dumps(body).encode(),
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.settings.timeout_seconds) as resp:
+                audio = resp.read()
+        except urllib.error.HTTPError as exc:
+            raise SpeechError(f"Higgs TTS HTTP {exc.code}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise SpeechError(f"Higgs TTS unreachable: {exc}") from exc
+        if not audio:
+            raise SpeechError("Higgs TTS returned no audio")
+        return audio
+
+    def speak(self, text: str) -> None:
+        pieces = speech_pieces(text)
+        if not self.wait or len(pieces) <= 1:
+            clip = state_dir() / "last.wav"
+            clip.write_bytes(self.synthesize(text))
+            _play(["afplay", str(clip)], self.wait)
+            return
+        self._speak_pieces(pieces)
+
+    def _speak_pieces(self, pieces: list[str]) -> None:
+        """Play piece by piece while the following pieces are still being synthesized."""
+        stream = state_dir() / "stream"
+        shutil.rmtree(stream, ignore_errors=True)
+        stream.mkdir(parents=True)
+        ready: queue.Queue[bytes | SpeechError] = queue.Queue()
+        cancel = threading.Event()
+
+        def produce() -> None:
+            for piece in pieces:
+                if cancel.is_set():
+                    return
+                try:
+                    ready.put(self.synthesize(piece))
+                except SpeechError as exc:
+                    ready.put(exc)
+                    return
+
+        threading.Thread(target=produce, daemon=True).start()
+        try:
+            for index in range(len(pieces)):
+                item = ready.get()
+                if isinstance(item, SpeechError):
+                    item.remaining = " ".join(pieces[index:])
+                    raise item
+                clip = stream / f"{index:03d}.wav"
+                clip.write_bytes(item)
+                code = _play(["afplay", str(clip)], wait=True)
+                if code is not None and code < 0:
+                    return  # stopped by the user
+        finally:
+            cancel.set()
 
 
 NEURAL_PYTHON = PROJECT_ROOT / ".venv-tts" / "bin" / "python"
@@ -368,13 +482,15 @@ class FallbackBackend:
             self.primary.speak(text)
         except SpeechError as exc:
             log.warning("%s failed (%s); falling back to %s", self.primary.name, exc, self.secondary.name)
-            self.secondary.speak(text)
+            self.secondary.speak(exc.remaining or text)
 
 
 def choose(config: Config, *, allow_cloud: bool, wait: bool = True) -> Backend:
     """Pick the backend for this utterance.
 
-    allow_cloud=False never selects ElevenLabs, whatever the config says.
+    allow_cloud=False never selects ElevenLabs, whatever the config says. Higgs TTS is
+    the other cloud voice: it is used only when the config names it ([voice] backend =
+    "higgs"), which is the consent, so the app needs no flag to use it.
     """
     say = SayBackend(config.say, wait=wait)
     if config.backend == "none":
@@ -385,6 +501,12 @@ def choose(config: Config, *, allow_cloud: bool, wait: bool = True) -> Backend:
     local: Backend = (
         FallbackBackend(NeuralBackend(config.neural, wait=wait), say) if neural_available() else say
     )
+    if config.backend == "higgs":
+        boson_key = boson_api_key()
+        if not boson_key:
+            log.warning("Higgs TTS selected but no Boson API key found; using the local voice")
+            return local
+        return FallbackBackend(HiggsBackend(config.higgs, boson_key, wait=wait), local)
     if config.backend == "neural" or not allow_cloud:
         if config.backend == "neural" and not neural_available():
             log.warning("neural voice selected but not installed; using say")

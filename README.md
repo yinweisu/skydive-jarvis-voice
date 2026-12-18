@@ -12,7 +12,7 @@ listening (and counting against your usage) until you stop it. Jarvis fills both
   nothing to do, and stops it when you've walked away.
 
 Everything uses public macOS interfaces. Skydive itself is not modified, decompiled or
-hooked, and no reply text leaves the Mac.
+hooked, and by default no reply text leaves the Mac.
 
 ## What it does
 
@@ -103,6 +103,41 @@ Skydive's panel and to press Esc in Skydive; it asks for nothing else.
 **3. Skydive.** Paste the block from `skydive/custom-instructions.md` into ChatGPT →
 Settings → Integrations → Skydive → Custom instructions, then restart Skydive.
 
+## Higgs TTS (optional cloud voice)
+
+Jarvis can speak with [Boson AI's Higgs TTS](https://docs.boson.ai/models/higgs-tts/overview)
+instead of the local voice. This sends each spoken reply to Boson's API and is billed to
+your Boson account.
+
+**1.** Store your Boson API key in the Keychain (it asks for the key; nothing is echoed or
+written to a file). The app is not started from a shell, so an exported `BOSON_API_KEY`
+only reaches `bin/jarvis-voice` run from a terminal:
+
+```bash
+security add-generic-password -U -s skydive-jarvis-voice -a boson -w
+```
+
+**2.** Choose the backend in `jarvis-voice.toml` (copy `jarvis-voice.example.toml`):
+
+```toml
+[voice]
+backend = "higgs"
+
+[higgs]
+voice = "adam"
+```
+
+**3.** Check it:
+
+```bash
+bin/jarvis-voice say "Good evening, sir. Diagnostics are complete."
+```
+
+Replies are synthesized sentence by sentence, so speech starts after the first sentence
+is ready. If the key is missing or a request fails, Jarvis falls back to the local voice
+(mid-reply, it continues from the sentence that failed). The menu's **Jarvis Voice**
+choice applies to the local voice only; set the Higgs voice in the config file.
+
 ## Using it
 
 | Do | How |
@@ -133,7 +168,9 @@ Logs: `~/Library/Logs/Jarvis/jarvis.log` (Jarvis) and `.state/jarvis-voice.log` 
 
 ## Privacy
 
-- Speech is generated on the Mac. Nothing is sent to any service.
+- By default, speech is generated on the Mac and nothing is sent to any service.
+- Higgs TTS is **off** unless you set `[voice] backend = "higgs"`. With it on, the spoken
+  text (already stripped of code, paths and links) is sent to Boson AI.
 - Skydive's task text is read only to compare it with "Listening"; it is never stored or
   logged. Logs record states, timings and character counts, not content.
 - ElevenLabs support exists in the engine but is **off and unconfigured**. If ever
@@ -162,6 +199,7 @@ See `TESTING.md` for how to run the checks yourself.
 ```
 jarvis/Jarvis.swift              the menu bar app (watcher, reminder, auto-stop, speak bar)
 jarvis/build.sh                  build, sign, --install
+jarvis/make-icon.sh              redraws the app icon (make-icon.swift → Jarvis.icns)
 jarvis/probe/                    research probes: activity recorder, accessibility walker, scorer
 jarvis/trials/esc-trials.sh      repeatable stop trials
 bin/jarvis-voice                 voice engine launcher (no install needed)

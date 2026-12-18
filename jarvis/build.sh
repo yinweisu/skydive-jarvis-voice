@@ -13,6 +13,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 swiftc -O -swift-version 5 -target arm64-apple-macos14.2 \
   "$HERE/Jarvis.swift" -o "$APP/Contents/MacOS/Jarvis"
+mkdir -p "$APP/Contents/Resources"
+cp "$HERE/Jarvis.icns" "$APP/Contents/Resources/Jarvis.icns"   # drawn by make-icon.sh
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -20,6 +22,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>local.skydive-jarvis-voice.jarvis</string>
   <key>CFBundleName</key><string>Jarvis</string>
   <key>CFBundleExecutable</key><string>Jarvis</string>
+  <key>CFBundleIconFile</key><string>Jarvis</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.2.0</string>
   <key>JarvisVoiceCommand</key><string>$VOICE</string>
