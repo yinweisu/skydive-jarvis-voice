@@ -47,7 +47,7 @@ class HiggsSettings:
 
     base_url: str = "https://api.boson.ai/v1"
     model: str = "higgs-tts-3.1"
-    voice: str = "adam"
+    voice: str = "mary"
     timeout_seconds: float = 20.0
 
 

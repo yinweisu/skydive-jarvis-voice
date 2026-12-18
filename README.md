@@ -124,7 +124,7 @@ security add-generic-password -U -s skydive-jarvis-voice -a boson -w
 backend = "higgs"
 
 [higgs]
-voice = "adam"
+voice = "mary"
 ```
 
 **3.** Check it:

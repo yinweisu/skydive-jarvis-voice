@@ -11,7 +11,7 @@ backend = "auto"        # auto | elevenlabs | higgs | neural | say | none (dry r
 [higgs]                 # Boson AI Higgs TTS (cloud); used only when backend = "higgs"
 base_url = "https://api.boson.ai/v1"
 model = "higgs-tts-3.1"
-voice = "adam"          # a preset (adam, jonah, murdock, erik, louise, ...) or your own voice
+voice = "mary"          # a preset (mary, adam, jonah, murdock, louise, ...) or your own voice
 timeout_seconds = 20.0
 
 [elevenlabs]
