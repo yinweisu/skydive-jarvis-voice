@@ -1,10 +1,18 @@
 # Copy to jarvis-voice.toml (git-ignored) and edit.
 # No secrets go in this file: the ElevenLabs key comes from the
-# ELEVENLABS_API_KEY environment variable or the macOS Keychain.
+# ELEVENLABS_API_KEY environment variable or the macOS Keychain, and the Boson key
+# from BOSON_API_KEY or the Keychain (see "Higgs TTS" in the README).
 
 [voice]
-backend = "auto"        # auto | elevenlabs | neural | say | none (dry run)
+backend = "auto"        # auto | elevenlabs | higgs | neural | say | none (dry run)
                         # auto: ElevenLabs only when allowed, else the neural voice, else say
+                        # higgs: every spoken reply is sent to Boson AI's Higgs TTS
+
+[higgs]                 # Boson AI Higgs TTS (cloud); used only when backend = "higgs"
+base_url = "https://api.boson.ai/v1"
+model = "higgs-tts-3.1"
+voice = "adam"          # a preset (adam, jonah, murdock, erik, louise, ...) or your own voice
+timeout_seconds = 20.0
 
 [elevenlabs]
 voice_id = ""           # a voice you designed or picked in ElevenLabs (not a clone of a real person)

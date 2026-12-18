@@ -42,6 +42,16 @@ class ElevenLabsSettings:
 
 
 @dataclass(frozen=True)
+class HiggsSettings:
+    """Boson AI Higgs TTS (cloud). Used only when [voice] backend = "higgs"."""
+
+    base_url: str = "https://api.boson.ai/v1"
+    model: str = "higgs-tts-3.1"
+    voice: str = "adam"
+    timeout_seconds: float = 20.0
+
+
+@dataclass(frozen=True)
 class NeuralSettings:
     """Local neural voice (Kokoro via kokoro-onnx in .venv-tts). Runs entirely on this Mac."""
 
@@ -72,15 +82,16 @@ class SpeechSettings:
 
 @dataclass(frozen=True)
 class Config:
-    backend: str = "auto"  # auto | elevenlabs | neural | say | none
+    backend: str = "auto"  # auto | elevenlabs | higgs | neural | say | none
     elevenlabs: ElevenLabsSettings = field(default_factory=ElevenLabsSettings)
+    higgs: HiggsSettings = field(default_factory=HiggsSettings)
     neural: NeuralSettings = field(default_factory=NeuralSettings)
     say: SaySettings = field(default_factory=SaySettings)
     hook: HookSettings = field(default_factory=HookSettings)
     speech: SpeechSettings = field(default_factory=SpeechSettings)
 
 
-VALID_BACKENDS = frozenset({"auto", "elevenlabs", "neural", "say", "none"})
+VALID_BACKENDS = frozenset({"auto", "elevenlabs", "higgs", "neural", "say", "none"})
 
 
 class ConfigError(ValueError):
@@ -122,6 +133,7 @@ def parse(raw: dict[str, Any]) -> Config:
     return Config(
         backend=backend,
         elevenlabs=_build(ElevenLabsSettings, _section(raw, "elevenlabs"), "elevenlabs"),
+        higgs=_build(HiggsSettings, _section(raw, "higgs"), "higgs"),
         neural=_build(NeuralSettings, _section(raw, "neural"), "neural"),
         say=_build(SaySettings, _section(raw, "say"), "say"),
         hook=hook,

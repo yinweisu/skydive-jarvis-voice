@@ -7,6 +7,7 @@ import logging
 import signal
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from . import backends, config, hook
 from .speechify import speechify
@@ -59,6 +60,8 @@ def _cmd_status(_: argparse.Namespace) -> int:
     print(f"muted:            {hook.is_muted()}")
     print(f"ElevenLabs key:   {'found' if key else 'not set'}")
     print(f"ElevenLabs voice: {cfg.elevenlabs.voice_id or 'not set'}")
+    print(f"Boson key:        {'found' if backends.boson_api_key() is not None else 'not set'}")
+    print(f"Higgs TTS voice:  {cfg.higgs.voice} ({cfg.higgs.model}; used when backend = higgs)")
     neural = backends.neural_available()
     print(f"neural voice:     {backends.chosen_neural_voice(cfg.neural)} @ {cfg.neural.speed}x ({'installed' if neural else 'not installed'})")
     print(f"say voice:        {cfg.say.voice} @ {cfg.say.rate} wpm (fallback)")
@@ -71,13 +74,18 @@ def _cmd_status(_: argparse.Namespace) -> int:
 
 
 def _cmd_render(args: argparse.Namespace) -> int:
-    """Save speech to a WAV file with the local neural voice (for instant replays)."""
+    """Save speech to a WAV file (for instant replays): Higgs TTS when it is the
+    configured backend, else the local neural voice."""
     cfg = config.load()
     text = " ".join(args.text).strip()
-    if not text or not backends.neural_available():
-        print("nothing to render or neural voice not installed", file=sys.stderr)
+    boson_key = backends.boson_api_key() if cfg.backend == "higgs" else None
+    if not text or not (boson_key or backends.neural_available()):
+        print("nothing to render or no voice to render with", file=sys.stderr)
         return 1
     try:
+        if boson_key:
+            Path(args.out).write_bytes(backends.HiggsBackend(cfg.higgs, boson_key).synthesize(text))
+            return 0
         clip = backends.NeuralBackend(cfg.neural).synthesize(text)
     except backends.SpeechError as exc:
         print(exc, file=sys.stderr)
@@ -124,7 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
         func=lambda _: (backends.stop_playback(), 0)[1]
     )
     sub.add_parser("status").set_defaults(func=_cmd_status)
-    rd = sub.add_parser("render", help="save speech to a WAV with the local neural voice")
+    rd = sub.add_parser("render", help="save speech to a WAV (Higgs TTS when configured, else the local neural voice)")
     rd.add_argument("--out", required=True)
     rd.add_argument("text", nargs="+")
     rd.set_defaults(func=_cmd_render)
