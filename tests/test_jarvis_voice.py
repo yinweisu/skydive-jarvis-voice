@@ -315,7 +315,7 @@ class HiggsBackendTests(TempHome):
         assert isinstance(req.data, bytes)
         self.assertEqual(
             json.loads(req.data),
-            {"model": "higgs-tts-3.1", "input": "Good evening.", "voice": "adam", "response_format": "wav"},
+            {"model": "higgs-tts-3.1", "input": "Good evening.", "voice": "mary", "response_format": "wav"},
         )
 
     def test_http_error_falls_back_to_local_voice(self) -> None:
