@@ -287,6 +287,13 @@ class ElevenLabsRequestTests(TempHome):
 class HiggsBackendTests(TempHome):
     LONG = "Good evening, sir. The build has finished and every check passed. I have put the report on screen."
 
+    def setUp(self) -> None:
+        super().setUp()
+        # Sentence-by-sentence unless a test builds the stream player in.
+        patcher = mock.patch.object(backends, "stream_player_available", return_value=False)
+        self.stream_player = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_request_shape(self) -> None:
         captured: dict[str, object] = {}
 
@@ -374,6 +381,95 @@ class HiggsBackendTests(TempHome):
             backends.FallbackBackend(higgs, spare).speak(self.LONG)
         self.assertEqual(len(played), 1)
         self.assertEqual(spare.spoken, ["I have put the report on screen."])
+
+    class _Stream:
+        """A streamed HTTP response: read1() hands out the chunks, then b""."""
+
+        def __init__(self, chunks: list[bytes], fail_after: int | None = None) -> None:
+            self.chunks, self.fail_after, self.served = list(chunks), fail_after, 0
+
+        def __enter__(self) -> "HiggsBackendTests._Stream":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def read1(self, size: int) -> bytes:
+            if self.fail_after is not None and self.served >= self.fail_after:
+                raise TimeoutError("timed out")
+            self.served += 1
+            return self.chunks.pop(0) if self.chunks else b""
+
+    def _player(self, broken: bool = False) -> mock.Mock:
+        player = mock.Mock()
+        player.written = []
+        def write(chunk: bytes) -> None:
+            if broken:
+                raise BrokenPipeError
+            player.written.append(chunk)
+        player.stdin.write.side_effect = write
+        return player
+
+    def test_stream_plays_audio_as_it_arrives(self) -> None:
+        self.stream_player.return_value = True
+        captured: dict[str, object] = {}
+        def fake_urlopen(request: object, timeout: float) -> "HiggsBackendTests._Stream":
+            captured["request"] = request
+            return self._Stream([b"aa", b"bb", b"cc"])
+        player = self._player()
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen), \
+                mock.patch.object(backends, "_start_stream_player", return_value=player):
+            backends.HiggsBackend(config.HiggsSettings(), "k").speak(self.LONG)
+        req = captured["request"]
+        assert isinstance(req, backends.urllib.request.Request) and isinstance(req.data, bytes)
+        self.assertEqual(
+            json.loads(req.data),
+            {"model": "higgs-tts-3.1", "input": self.LONG, "voice": "mary", "response_format": "pcm", "stream": True},
+        )
+        self.assertEqual(player.written, [b"aa", b"bb", b"cc"])
+        player.stdin.close.assert_called_once()
+        player.wait.assert_called_once()
+        player.terminate.assert_not_called()
+
+    def test_stream_failure_before_any_audio_falls_back(self) -> None:
+        self.stream_player.return_value = True
+        err = urllib.error.HTTPError("u", 503, "no", {}, None)  # type: ignore[arg-type]
+        player = self._player()
+        spare = backends.NoneBackend(spoken=[])
+        with mock.patch("urllib.request.urlopen", side_effect=err), \
+                mock.patch.object(backends, "_start_stream_player", return_value=player):
+            backends.FallbackBackend(backends.HiggsBackend(config.HiggsSettings(), "k"), spare).speak(self.LONG)
+        self.assertEqual(spare.spoken, [self.LONG])
+        player.terminate.assert_called_once()
+
+    def test_stream_cut_off_mid_reply_is_not_said_again(self) -> None:
+        self.stream_player.return_value = True
+        player = self._player()
+        spare = backends.NoneBackend(spoken=[])
+        with mock.patch("urllib.request.urlopen", return_value=self._Stream([b"aa", b"bb"], fail_after=1)), \
+                mock.patch.object(backends, "_start_stream_player", return_value=player):
+            backends.FallbackBackend(backends.HiggsBackend(config.HiggsSettings(), "k"), spare).speak(self.LONG)
+        self.assertEqual(player.written, [b"aa"])
+        self.assertEqual(spare.spoken, [])
+
+    def test_stream_stops_quietly_when_the_player_is_stopped(self) -> None:
+        self.stream_player.return_value = True
+        player = self._player(broken=True)
+        spare = backends.NoneBackend(spoken=[])
+        with mock.patch("urllib.request.urlopen", return_value=self._Stream([b"aa", b"bb"])), \
+                mock.patch.object(backends, "_start_stream_player", return_value=player):
+            backends.FallbackBackend(backends.HiggsBackend(config.HiggsSettings(), "k"), spare).speak(self.LONG)
+        self.assertEqual(spare.spoken, [])
+
+    def test_stream_can_be_turned_off(self) -> None:
+        self.stream_player.return_value = True
+        higgs = backends.HiggsBackend(config.parse({"higgs": {"stream": False}}).higgs, "k")
+        with mock.patch.object(higgs, "synthesize", return_value=b"RIFF") as synthesize, \
+                mock.patch.object(backends, "_play", return_value=0), \
+                mock.patch.object(backends, "_start_stream_player") as start:
+            higgs.speak(self.LONG)
+        self.assertEqual(synthesize.call_count, 2)
+        start.assert_not_called()
 
     def test_chosen_only_when_the_config_names_it(self) -> None:
         with mock.patch.object(backends, "neural_available", return_value=False), \

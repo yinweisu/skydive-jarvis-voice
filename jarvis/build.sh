@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds build/Jarvis.app from Jarvis.swift with the system Swift compiler.
+# Builds build/Jarvis.app from Jarvis.swift with the system Swift compiler, and the
+# streaming player build/pcm-play (build-player.sh).
 #   jarvis/build.sh            build only
 #   jarvis/build.sh --install  build, then copy to ~/Applications/Jarvis.app
 #                                (quits a running copy first). The installed copy is the
@@ -10,6 +11,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 VOICE="$(cd "$HERE/.." && pwd)/bin/jarvis-voice"
 APP="$HERE/build/Jarvis.app"
 rm -rf "$APP"
+"$HERE/build-player.sh" >/dev/null   # the streaming player for Higgs TTS speech
 mkdir -p "$APP/Contents/MacOS"
 swiftc -O -swift-version 5 -target arm64-apple-macos14.2 \
   "$HERE/Jarvis.swift" -o "$APP/Contents/MacOS/Jarvis"

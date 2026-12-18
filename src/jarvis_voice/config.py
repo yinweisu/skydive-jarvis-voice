@@ -48,6 +48,9 @@ class HiggsSettings:
     base_url: str = "https://api.boson.ai/v1"
     model: str = "higgs-tts-3.1"
     voice: str = "mary"
+    # Play speech as it is generated (needs jarvis/build/pcm-play); false waits for each
+    # sentence to be complete before playing it.
+    stream: bool = True
     timeout_seconds: float = 20.0
 
 

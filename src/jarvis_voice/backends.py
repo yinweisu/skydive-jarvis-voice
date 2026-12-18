@@ -35,7 +35,7 @@ ELEVENLABS_URL = "https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
 KEYCHAIN_SERVICE = "skydive-jarvis-voice"
 KEYCHAIN_ACCOUNT = "elevenlabs"
 BOSON_KEYCHAIN_ACCOUNT = "boson"
-PLAYER_COMMANDS = frozenset({"afplay", "say"})
+PLAYER_COMMANDS = frozenset({"afplay", "say", "pcm-play"})
 
 
 class SpeechError(RuntimeError):
@@ -141,6 +141,29 @@ def _play(argv: list[str], wait: bool) -> int | None:
     return None
 
 
+STREAM_PLAYER = PROJECT_ROOT / "jarvis" / "build" / "pcm-play"
+STREAM_SAMPLE_RATE = 24000  # Higgs TTS streams 16-bit mono PCM at this rate
+
+
+def stream_player_available() -> bool:
+    """True when the streaming player has been built (jarvis/build-player.sh)."""
+    return STREAM_PLAYER.exists()
+
+
+def _start_stream_player() -> subprocess.Popen[bytes]:
+    """Start the streaming player (stopping any earlier player); audio is written to its stdin."""
+    stop_playback()
+    proc = subprocess.Popen(
+        [str(STREAM_PLAYER), str(STREAM_SAMPLE_RATE)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    _pid_file().write_text(str(proc.pid))
+    return proc
+
+
 # --- backends ---------------------------------------------------------------
 
 
@@ -234,14 +257,9 @@ class HiggsBackend:
     wait: bool = True
     name: str = "higgs"
 
-    def synthesize(self, text: str) -> bytes:
-        body = {
-            "model": self.settings.model,
-            "input": text,
-            "voice": self.settings.voice,
-            "response_format": "wav",
-        }
-        request = urllib.request.Request(
+    def _request(self, text: str, **extra: object) -> urllib.request.Request:
+        body = {"model": self.settings.model, "input": text, "voice": self.settings.voice, **extra}
+        return urllib.request.Request(
             self.settings.base_url.rstrip("/") + "/audio/speech",
             data=json.dumps(body).encode(),
             method="POST",
@@ -250,6 +268,9 @@ class HiggsBackend:
                 "Content-Type": "application/json",
             },
         )
+
+    def synthesize(self, text: str) -> bytes:
+        request = self._request(text, response_format="wav")
         try:
             with urllib.request.urlopen(request, timeout=self.settings.timeout_seconds) as resp:
                 audio = resp.read()
@@ -262,6 +283,9 @@ class HiggsBackend:
         return audio
 
     def speak(self, text: str) -> None:
+        if self.wait and self.settings.stream and stream_player_available():
+            self._speak_stream(text)
+            return
         pieces = speech_pieces(text)
         if not self.wait or len(pieces) <= 1:
             clip = state_dir() / "last.wav"
@@ -269,6 +293,42 @@ class HiggsBackend:
             _play(["afplay", str(clip)], self.wait)
             return
         self._speak_pieces(pieces)
+
+    def _speak_stream(self, text: str) -> None:
+        """One request for the whole reply; the audio plays as it is generated."""
+        request = self._request(text, response_format="pcm", stream=True)
+        # The player starts first so that it is ready when the first audio arrives.
+        try:
+            player = _start_stream_player()
+        except OSError as exc:
+            raise SpeechError(f"stream player failed to start: {exc}") from exc
+        assert player.stdin is not None
+        heard = False
+        try:
+            with urllib.request.urlopen(request, timeout=self.settings.timeout_seconds) as resp:
+                while chunk := resp.read1(8192):
+                    player.stdin.write(chunk)
+                    player.stdin.flush()
+                    heard = True
+        except BrokenPipeError:
+            return  # the player was stopped by the user
+        except urllib.error.HTTPError as exc:
+            raise SpeechError(f"Higgs TTS HTTP {exc.code}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if not heard:
+                raise SpeechError(f"Higgs TTS unreachable: {exc}") from exc
+            # Part of the reply was already spoken; saying it again in another voice is worse.
+            log.warning("Higgs TTS stream ended early: %s", exc)
+        finally:
+            try:
+                player.stdin.close()
+            except OSError:
+                pass
+            if not heard:
+                player.terminate()
+            player.wait()
+        if not heard:
+            raise SpeechError("Higgs TTS returned no audio")
 
     def _speak_pieces(self, pieces: list[str]) -> None:
         """Play piece by piece while the following pieces are still being synthesized."""
