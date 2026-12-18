@@ -12,6 +12,7 @@ backend = "auto"        # auto | elevenlabs | higgs | neural | say | none (dry r
 base_url = "https://api.boson.ai/v1"
 model = "higgs-tts-3.1"
 voice = "mary"          # a preset (mary, adam, jonah, murdock, louise, ...) or your own voice
+stream = true           # play while the reply is still being generated (needs jarvis/build/pcm-play)
 timeout_seconds = 20.0
 
 [elevenlabs]

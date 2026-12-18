@@ -133,10 +133,15 @@ voice = "mary"
 bin/jarvis-voice say "Good evening, sir. Diagnostics are complete."
 ```
 
-Replies are synthesized sentence by sentence, so speech starts after the first sentence
-is ready. If the key is missing or a request fails, Jarvis falls back to the local voice
-(mid-reply, it continues from the sentence that failed). The menu's **Jarvis Voice**
-choice applies to the local voice only; set the Higgs voice in the config file.
+Speech is streamed: Jarvis starts playing as soon as the first audio arrives, while the
+rest of the reply is still being generated. That needs the small player `jarvis/build.sh`
+builds (`jarvis/build/pcm-play`; `jarvis/build-player.sh` builds it alone, without
+rebuilding the app). Without it, or with `stream = false` under `[higgs]`, each sentence
+is fetched whole and played in turn.
+
+If the key is missing or a request fails before any audio, Jarvis falls back to the local
+voice. The menu's **Jarvis Voice** choice applies to the local voice only; set the Higgs
+voice in the config file.
 
 ## Using it
 
@@ -200,6 +205,7 @@ See `TESTING.md` for how to run the checks yourself.
 jarvis/Jarvis.swift              the menu bar app (watcher, reminder, auto-stop, speak bar)
 jarvis/build.sh                  build, sign, --install
 jarvis/make-icon.sh              redraws the app icon (make-icon.swift → Jarvis.icns)
+jarvis/build-player.sh           builds pcm-play, the player for streamed Higgs TTS speech
 jarvis/probe/                    research probes: activity recorder, accessibility walker, scorer
 jarvis/trials/esc-trials.sh      repeatable stop trials
 bin/jarvis-voice                 voice engine launcher (no install needed)
