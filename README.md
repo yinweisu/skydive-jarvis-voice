@@ -199,6 +199,7 @@ See `TESTING.md` for how to run the checks yourself.
 ```
 jarvis/Jarvis.swift              the menu bar app (watcher, reminder, auto-stop, speak bar)
 jarvis/build.sh                  build, sign, --install
+jarvis/make-icon.sh              redraws the app icon (make-icon.swift → Jarvis.icns)
 jarvis/probe/                    research probes: activity recorder, accessibility walker, scorer
 jarvis/trials/esc-trials.sh      repeatable stop trials
 bin/jarvis-voice                 voice engine launcher (no install needed)
